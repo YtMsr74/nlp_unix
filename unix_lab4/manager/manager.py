@@ -1,10 +1,12 @@
 import redis
 import os
 import json
+import signal
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-r = redis.Redis(host=os.environ.get("REDIS_HOST", "redis"), decode_responses=True)
+shutdown_start = False
 folder = "/test"
+r = redis.Redis(host=os.environ.get("REDIS_HOST", "redis"), decode_responses=True)
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, data):
@@ -28,9 +30,11 @@ class Handler(BaseHTTPRequestHandler):
         r.set(f"total:{job_id}", len(files))
         r.set(f"done:{job_id}", 0)
 
+        pipe = r.pipeline()
         for name in files:
             task = {"job_id": job_id, "file": os.path.join(folder, name)}
-            r.lpush("tasks", json.dumps(task))
+            pipe.lpush("tasks", json.dumps(task))
+        pipe.execute()
 
         self._send(200, {"job_id": job_id, "files": len(files)})
 
@@ -51,5 +55,22 @@ class Handler(BaseHTTPRequestHandler):
         top = sorted(((w, int(c)) for w, c in counts.items()), key=lambda x: -x[1])[:10]
         self._send(200, {"state": "done", "top": [{"word": w, "count": c} for w, c in top]})
 
+def signal_handler(num, _):
+    global shutdown_start
+    print(f"manager received signal {num}")
+    print("shutting down")
+    shutdown_start = True
+
+def main():
+    signal.signal(signal.SIGTERM, signal_handler)
+    signal.signal(signal.SIGINT, signal_handler)
+    server = HTTPServer(("0.0.0.0", 3000), Handler)
+    server.timeout = 1
+    print("manager started")
+    while not shutdown_start:
+        server.handle_request()
+    server.server_close()
+    print("manager stopted")
+
 if __name__ == "__main__":
-    HTTPServer(("0.0.0.0", 3000), Handler).serve_forever()
+    main()
